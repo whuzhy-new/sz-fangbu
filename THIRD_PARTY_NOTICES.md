@@ -16,6 +16,7 @@
 | `data/metro-index.json`、`data/office-profiles/`、`data/duration-policy-report.json` | 含第三方地点信息、固定方案或数据生成报告；须按实际内容遵守对应来源条款 |
 | `data/snapshots/` | 历史数据的打包归档，沿用其内容对应的来源与许可边界 |
 | `public/images/amap-scan-entry.png`、`public/images/system-scan-entry.png` | 用户提供的应用／系统界面截图，含第三方界面和标识，不包含在代码许可授权中 |
+| `public/images/clients/` | 客户端品牌标识。Codex 来自官方客户端资源，Claude 来自 `claude.com/icon.svg`，Antigravity 来自 `antigravity.google/press` 的全彩 SVG，Gemini CLI 来自 `geminicli.com/icon.png`，DeepSeek 来自 `deepseek.com/favicon.ico`。图标仅用于识别接入客户端，品牌权利归各自所有者 |
 | `public/guide.html`、`docs/使用说明.html` 中内嵌的截图与录屏 | 文档文字与内嵌素材分别判断；第三方界面、地图和标识不随文档文字一并获得代码许可授权 |
 
 若其他文件含第三方内容，同样适用其上游权利，不因未在表中逐项列出而获得额外授权。文件内的具体声明优先于概括性的目录说明。

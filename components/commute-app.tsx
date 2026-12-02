@@ -410,11 +410,6 @@ export default function CommuteApp() {
       <label className="sr-only" htmlFor="place-query">居住地点</label>
       {searchField}
     </div>
-    <button type="button" ref={mcpEntry} className="mcp-entry" aria-haspopup="dialog" aria-controls="mcp-setup-dialog" onClick={openMcpSetup}>
-      <Plug size={15} aria-hidden="true"/>
-      <span>MCP 接入</span>
-      <span className="mcp-entry-new">New</span>
-    </button>
     {toolEntries}
   </div>);
   const queryBody=(<div className={`query-content ${hasBody?"has-content":""}`}>
@@ -435,6 +430,10 @@ export default function CommuteApp() {
         </AnimatedCollapse>
       </aside>
       </div>
+      <button type="button" ref={mcpEntry} className="side-panel mcp-entry" aria-haspopup="dialog" aria-controls="mcp-setup-dialog" onClick={openMcpSetup}>
+        <Plug size={19} aria-hidden="true"/>
+        <span className="mcp-entry-title">MCP 接入<span className="mcp-entry-new">New</span></span>
+      </button>
       <AtlasMap offices={offices} activeId={activeId} showAll={false} showAllPlaces={showAllPlaces} layers={layers} coverage={coverage} home={home} plan={selectedPlan} pendingPick={pendingPick} onPick={pick} onConfirmPick={confirmPick} onCancelPick={()=>{setPendingPick(null);setMobileOpen(true);}} mobileOpen={mobileOpen}/>
     </div>
   </main>;
