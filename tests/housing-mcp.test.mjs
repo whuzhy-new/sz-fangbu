@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as commute from '../lib/commute.ts';
 import * as coverage from '../lib/coverage.ts';
 import * as planResults from '../lib/plan-results.ts';
+import * as links from '../lib/housing-mcp-links.ts';
 
 const routeUrl = new URL('../app/mcp/route.ts', import.meta.url);
 const readJson = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
@@ -24,13 +25,14 @@ function loadModule(url, context) {
   return new SourceTextModule(outputText, {context});
 }
 
-async function call(method, params = {}, {search, verify, origin} = {}) {
+async function call(method, params = {}, {search, verify, origin, legacy, notification = false} = {}) {
   const headers = {
     'Content-Type':'application/json', Accept:'application/json, text/event-stream',
-    'MCP-Protocol-Version':protocol, 'Mcp-Method':method,
-    ...(params.name ? {'Mcp-Name':params.name} : {}), ...(origin ? {Origin:origin} : {}),
+    ...(legacy ? (method === 'initialize' ? {} : {'MCP-Protocol-Version':legacy}) :
+      {'MCP-Protocol-Version':protocol, 'Mcp-Method':method, ...(params.name ? {'Mcp-Name':params.name} : {})}),
+    ...(origin ? {Origin:origin} : {}),
   };
-  const body = {jsonrpc:'2.0', id:7, method, params:{...params, _meta:{
+  const body = {jsonrpc:'2.0', ...(notification ? {} : {id:7}), method, params:legacy ? params : {...params, _meta:{
     'io.modelcontextprotocol/protocolVersion':protocol,
     'io.modelcontextprotocol/clientInfo':{name:'housing-map-test', version:'1'},
     'io.modelcontextprotocol/clientCapabilities':{},
@@ -41,6 +43,7 @@ async function call(method, params = {}, {search, verify, origin} = {}) {
   const context = createContext({AbortSignal, Request, Response, URL});
   const residenceModule = loadModule(new URL('../lib/residences.ts', import.meta.url), context);
   const handlerModule = loadModule(routeUrl, context);
+  const housingModule = loadModule(new URL('../lib/housing-mcp.ts', import.meta.url), context);
   const mocks = {
     '@/public/data/offices.json':{default:offices},
     '@/public/data/coverage-bidirectional.json':{default:coverageData},
@@ -49,11 +52,14 @@ async function call(method, params = {}, {search, verify, origin} = {}) {
     '@/lib/commute':commute,
     '@/lib/coverage':coverage,
     '@/lib/plan-results':planResults,
+    '@/lib/housing-mcp-links':links,
+    './housing-mcp-links':links,
     './commute':commute,
     '../api/search/route':{GET:search ?? (() => {assert.fail('Unexpected remote address lookup');})},
     '../api/verify/route':{POST:verify ?? (() => {assert.fail('Unexpected route verification');})},
   };
   const link = (name) => {
+    if (name === '@/lib/housing-mcp') return housingModule;
     if (name === '@/lib/residences') return residenceModule;
     const values = mocks[name];
     assert.ok(values, name);
@@ -83,10 +89,26 @@ test('the Sites MCP client can discover the read-only address tool', async () =>
   assert.equal(discovery.status, 200);
   assert.deepEqual((await discovery.json()).result.supportedVersions, [protocol]);
   const list = await call('tools/list');
-  const tools = (await list.json()).result.tools;
+  const {cacheScope, ttlMs, tools} = (await list.json()).result;
+  assert.equal(cacheScope, 'private');
+  assert.equal(ttlMs, 0);
   assert.equal(tools[0].name, toolName);
   assert.equal(tools[0].annotations.readOnlyHint, true);
   assert.deepEqual(tools[0].inputSchema.required, ['address']);
+});
+
+test('legacy HTTP clients initialize, acknowledge and call the address tool', async () => {
+  const legacy = '2025-03-26';
+  const session = await call('initialize', {protocolVersion:legacy, capabilities:{},
+    clientInfo:{name:'legacy-test', version:'1.0.0'}}, {legacy});
+  assert.equal(session.status, 200);
+  assert.equal((await session.json()).result.protocolVersion, legacy);
+  assert.equal((await call('notifications/initialized', {}, {legacy, notification:true})).status, 202);
+  const list = await call('tools/list', {}, {legacy});
+  assert.equal((await list.json()).result.tools[0].name, toolName);
+  const checked = await call('tools/call', {name:toolName, arguments:{address:placeName}}, {legacy});
+  const {result} = await checked.json();
+  assert.equal(JSON.parse(result.content[0].text).matched_place.name, placeName);
 });
 
 test('the all-office estimate checks the residence entrance against bidirectional coverage', async () => {

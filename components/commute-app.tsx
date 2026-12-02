@@ -1,8 +1,9 @@
 "use client";
 import {useCallback,useEffect,useRef,useState,type CSSProperties,type FocusEvent} from "react";
-import {BookOpenText,Building2,Check,ChevronDown,ChevronRight,Circle,CircleDot,CircleHelp,History,House,Layers,ListOrdered,LoaderCircle,MapPin,RotateCw,Route,Search,Star,Timer,TrainFront,X} from "lucide-react";
+import {BookOpenText,Building2,Check,ChevronDown,ChevronRight,Circle,CircleDot,CircleHelp,History,House,Layers,ListOrdered,LoaderCircle,MapPin,Plug,RotateCw,Route,Search,Star,Timer,TrainFront,X} from "lucide-react";
 import AtlasMap from "./atlas-map";
 import FeatureNotice from "./feature-notice";
+import McpSetupDialog from "./mcp-setup-dialog";
 import RouteResults from "./route-results";
 import AnimatedCollapse from "./animated-collapse";
 import SavedPlaces from "./saved-places";
@@ -23,6 +24,8 @@ const panelTools=[{id:"office",label:"工区",icon:Building2},{id:"residences",l
 type PanelTool=typeof panelTools[number]["id"];
 
 export default function CommuteApp() {
+  const [mcpSetupOpen,setMcpSetupOpen]=useState(false);
+  const mcpEntry=useRef<HTMLButtonElement>(null);
   const [offices,setOffices]=useState<Office[]>([]);
   const [activeId,setActiveId]=useState("innovation");
   const [layers,setLayers]=useState<Record<Mode,boolean>>({walking:true,bicycling:true,metro:true});
@@ -249,9 +252,13 @@ export default function CommuteApp() {
     setSelectedPlan(visiblePlans(results[id]?.plans).find(plan=>plan.qualified)??null);
     if(home&&!settled.current.has(id))verify(home,[id]);
   }
-  function openResidencesFromNotice(){
-    setSearchOpen(false);setActiveTool("residences");setMobileOpen(true);
-    mobileContent.current?.scrollTo({top:0});
+  function openMcpSetup(){
+    setSearchOpen(false);
+    setMcpSetupOpen(true);
+  }
+  function closeMcpSetup(){
+    setMcpSetupOpen(false);
+    mcpEntry.current?.focus();
   }
   function reset(){
     abort.current?.abort();requestId.current++;settled.current.clear();
@@ -403,6 +410,11 @@ export default function CommuteApp() {
       <label className="sr-only" htmlFor="place-query">居住地点</label>
       {searchField}
     </div>
+    <button type="button" ref={mcpEntry} className="mcp-entry" aria-haspopup="dialog" aria-controls="mcp-setup-dialog" onClick={openMcpSetup}>
+      <Plug size={15} aria-hidden="true"/>
+      <span>MCP 接入</span>
+      <span className="mcp-entry-new">New</span>
+    </button>
     {toolEntries}
   </div>);
   const queryBody=(<div className={`query-content ${hasBody?"has-content":""}`}>
@@ -412,7 +424,8 @@ export default function CommuteApp() {
   </div>);
 
   return <main className="atlas-app">
-    <FeatureNotice onTry={openResidencesFromNotice}/>
+    <FeatureNotice onTry={openMcpSetup}/>
+    <McpSetupDialog open={mcpSetupOpen} onClose={closeMcpSetup}/>
     <div className={`workspace ${mobileOpen?"is-panel-open":""}`} style={isMobile&&mobileHeight?{"--mobile-viewport-height":`${mobileHeight}px`} as CSSProperties:undefined}>
       <div className={`panel-columns ${mobileOpen?"is-open":""} ${expandedTool==="residences"&&(!isMobile||mobileOpen)?"is-residence-panel":""}`}>
       <aside id="place-query-panel" className={`side-panel query-stack ${isMobile?"mobile-panel":"search-panel"}`} aria-label="工区、图层与地点查询" onBlur={closeSearchLists}>

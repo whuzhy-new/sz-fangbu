@@ -1,8 +1,9 @@
 "use client";
-import {useEffect,useRef} from "react";
-import {Building2,Info,TrainFront,X} from "lucide-react";
 
-const noticeVersion="2026-11-11-residences";
+import {useEffect,useRef} from "react";
+import {Plug,X} from "lucide-react";
+
+const noticeVersion="2026-12-02-mcp-http";
 const noticeStorageKey="shenzhen-housing-map:feature-notice-version";
 
 export default function FeatureNotice({onTry}:{onTry:()=>void}){
@@ -24,22 +25,12 @@ export default function FeatureNotice({onTry}:{onTry:()=>void}){
     onClick={event=>{if(event.target===event.currentTarget)close();}}>
     <div className="feature-notice-body">
       <button type="button" className="icon-button modal-close" aria-label="关闭新功能通知" onClick={close}><X size={19} aria-hidden="true"/></button>
-      <p className="feature-notice-label" id="feature-notice-label">新功能通知</p>
-      <h2 id="feature-notice-title">哪些小区有房补？<span>快试试小区 List</span></h2>
-      <ul className="feature-notice-steps">
-        <li>
-          <span className="feature-notice-icon"><Building2 size={16} aria-hidden="true"/></span>
-          <div><h3>浏览小区</h3><p>选好工区，打开「小区」。可以按名称筛选，或用左侧 A–Z 跳转。</p></div>
-        </li>
-        <li>
-          <span className="feature-notice-icon"><TrainFront size={16} aria-hidden="true"/></span>
-          <div><h3>按地铁站筛选</h3><p>点搜索框右侧的筛选图标，按站名或线路勾选车站，再选 500 米、1 公里或 2 公里。</p></div>
-        </li>
-      </ul>
-      <p className="feature-notice-note"><Info size={15} aria-hidden="true"/><span>小区列表按通勤范围估算。选中小区并确认地点后，可以核验具体路线。</span></p>
+      <p className="feature-notice-label" id="feature-notice-label"><Plug size={16} aria-hidden="true"/>新功能 · MCP</p>
+      <h2 id="feature-notice-title">Agent 帮你查房补</h2>
+      <p className="feature-notice-description">告诉 Agent 你的小区和办公工区，就能查通勤用时和是否达标。</p>
       <div className="feature-notice-actions">
         <button type="button" className="feature-notice-dismiss" onClick={close}>知道了</button>
-        <button type="button" className="feature-notice-confirm" autoFocus onClick={()=>{close();onTry();}}>去试试</button>
+        <button type="button" className="feature-notice-confirm" autoFocus onClick={()=>{close();onTry();}}>查看接入方式</button>
       </div>
     </div>
   </dialog>;
