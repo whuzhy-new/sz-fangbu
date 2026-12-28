@@ -2,20 +2,24 @@
 import {useCallback,useEffect,useRef,useState,type CSSProperties,type FocusEvent} from "react";
 import {BookOpenText,Building2,Check,ChevronDown,ChevronRight,Circle,CircleDot,CircleHelp,History,House,Layers,ListOrdered,LoaderCircle,MapPin,Plug,RotateCw,Route,Search,Star,Timer,TrainFront,X} from "lucide-react";
 import AtlasMap from "./atlas-map";
-import FeatureNotice from "./feature-notice";
+import InlineNotice from "./inline-notice";
+import {useMapData} from "@/hooks/use-map-data";
+import {useSavedPlaces} from "@/hooks/use-saved-places";
+import {requestFailure,userMessage} from "@/lib/feedback";
 import McpSetupDialog from "./mcp-setup-dialog";
 import RouteResults from "./route-results";
 import AnimatedCollapse from "./animated-collapse";
 import SavedPlaces from "./saved-places";
 import ResidenceList from "./residence-list";
 import ModeIcon from "./mode-icon";
-import {PREFERENCES_KEY,SAVED_PLACES_KEY,placeKey,readPreferences,readSavedPlaces,rememberPlace,toggleFavorite} from "@/lib/commute-storage";
+import {PREFERENCES_KEY,placeKey,readPreferences} from "@/lib/commute-storage";
 import {assessMapPick,firstQueryStage} from "@/lib/coverage";
 import {visiblePlans} from "@/lib/plan-results";
 import {searchResidences} from "@/lib/residences";
 import {amapPoiId,placePoiId,LIMITS,METRO_DRILL_DOWN_FROM,MODE_LABEL,QUERY_STAGE_LABEL,ROUND_UP_SECONDS,withinShenzhen,type Coord,type Mode,type Office,type Place,type Plan,type QueryStage,type Verification} from "@/lib/commute";
-import type {Coverage,MapPick,RailData} from "@/lib/map-types";
+import type {MapPick} from "@/lib/map-types";
 
+const emptyOffices:Office[]=[];
 const modes:Mode[]=["walking","bicycling","metro"];
 const officeNames:Record<string,string>={innovation:"深圳湾",jinghu:"景湖",prince:"太子"};
 const officeOrder=Object.keys(officeNames);
@@ -26,30 +30,44 @@ type PanelTool=typeof panelTools[number]["id"];
 export default function CommuteApp() {
   const [mcpSetupOpen,setMcpSetupOpen]=useState(false);
   const mcpEntry=useRef<HTMLButtonElement>(null);
-  const [offices,setOffices]=useState<Office[]>([]);
+  const {config,coverage:range,rail}=useMapData();
+  const offices=config.value?.offices??emptyOffices;
+  const saved=useSavedPlaces();
+  const {recent:recentPlaces,favorites}=saved;
+  const [cleared,setCleared]=useState<Place[]|null>(null);
+  useEffect(()=>{
+    if(!cleared)return;
+    const timer=setTimeout(()=>setCleared(null),6000);
+    return ()=>clearTimeout(timer);
+  },[cleared]);
   const [activeId,setActiveId]=useState("innovation");
   const [layers,setLayers]=useState<Record<Mode,boolean>>({walking:true,bicycling:true,metro:true});
   const [showAllPlaces,setShowAllPlaces]=useState(false);
-  const [coverage,setCoverage]=useState<Coverage|null>(null);
+  const coverage=range.value;
   const [query,setQuery]=useState(""),[places,setPlaces]=useState<Place[]>([]);
   const [searching,setSearching]=useState(false),[searchOpen,setSearchOpen]=useState(false),[searchError,setSearchError]=useState(""),[option,setOption]=useState(-1);
   const [searchRequest,setSearchRequest]=useState<{query:string;remote:boolean;localCount:number}|null>(null);
   const [home,setHome]=useState<Place|null>(null),[results,setResults]=useState<Record<string,Verification>>({});
   const [pendingPick,setPendingPick]=useState<MapPick|null>(null);
-  const [loading,setLoading]=useState(false),[currentOffice,setCurrentOffice]=useState(""),[queryStopped,setQueryStopped]=useState(false);
+  const [loading,setLoading]=useState(false),[currentOffice,setCurrentOffice]=useState("");
   const [queryStage,setQueryStage]=useState<QueryStage>("surface");
   const [selectedPlan,setSelectedPlan]=useState<Plan|null>(null),[error,setError]=useState("");
   const [mobileOpen,setMobileOpen]=useState(true),[mobileHeight,setMobileHeight]=useState(0);
   const [isMobile,setIsMobile]=useState(false);
   const [needsOffice,setNeedsOffice]=useState(false);
   const [storageReady,setStorageReady]=useState(false),[storageError,setStorageError]=useState("");
-  const [recentPlaces,setRecentPlaces]=useState<Place[]>([]),[favorites,setFavorites]=useState<Place[]>([]);
-  const [activeTool,setActiveTool]=useState<PanelTool|null>(null),[savedView,setSavedView]=useState<"recent"|"favorites">("recent");
+  const [visitedList,setVisitedList]=useState(false);
+  const [activeTool,setActiveTool]=useState<PanelTool|null>(null),[savedView,setSavedView]=useState<"recent"|"favorites"|null>(null);
   const [lastTool,setLastTool]=useState<PanelTool|null>(null);
   const preferencesInitialized=useRef(false);
   const mobileContent=useRef<HTMLDivElement>(null),searchInput=useRef<HTMLInputElement>(null),manualPlan=useRef(false);
   const abort=useRef<AbortController|null>(null),requestId=useRef(0),settled=useRef(new Set<string>());
-  const railRef=useRef<RailData|null>(null),activeRef=useRef(activeId);
+  const activeRef=useRef(activeId);
+  const [feedback,setFeedback]=useState<Record<string,{message?:string;stopped?:boolean;retained?:boolean}>>({});
+  const state=feedback[activeId];
+  const confirmed=!!home&&home.name===query.trim();
+  const railRef=useRef(rail.value);
+  railRef.current=rail.value;
   activeRef.current=activeId;
   const result=results[activeId],plans=visiblePlans(result?.plans);
 
@@ -67,9 +85,6 @@ export default function CommuteApp() {
       const preferences=readPreferences(localStorage.getItem(PREFERENCES_KEY));
       setActiveId(preferences.officeId);setLayers(preferences.layers);
       setNeedsOffice(localStorage.getItem(OFFICE_SELECTED_KEY)!=="1");
-      const saved=readSavedPlaces(localStorage.getItem(SAVED_PLACES_KEY));
-      setRecentPlaces(saved.recent);setFavorites(saved.favorites);
-      if(!saved.recent.length&&saved.favorites.length)setSavedView("favorites");
     } catch {setNeedsOffice(true);}
     setStorageReady(true);
   },[]);
@@ -79,25 +94,6 @@ export default function CommuteApp() {
     try {localStorage.setItem(PREFERENCES_KEY,JSON.stringify({version:1,officeId:activeId,layers}));}
     catch {setStorageError("浏览器未能保存设置或地点。");}
   },[storageReady,activeId,layers]);
-
-  useEffect(()=>{
-    if(!storageReady)return;
-    try {localStorage.setItem(SAVED_PLACES_KEY,JSON.stringify({version:1,recent:recentPlaces,favorites}));}
-    catch {setStorageError("浏览器未能保存设置或地点。");}
-  },[storageReady,recentPlaces,favorites]);
-
-  useEffect(()=>{
-    const controller=new AbortController();
-    Promise.all([
-      fetch("/api/config",{signal:controller.signal}).then(response=>response.json()),
-      fetch("/data/coverage-bidirectional.json",{signal:controller.signal}).then(response=>response.ok?response.json():null),
-      fetch("/data/metro-plans.json",{signal:controller.signal}).then(response=>response.ok?response.json():null)
-    ]).then(([config,cov,metro])=>{
-      setOffices((config as {offices:Office[]}).offices??[]);
-      setCoverage(cov as Coverage|null);railRef.current=metro as RailData|null;
-    }).catch(reason=>{if(reason.name!=="AbortError")setError("数据未能加载，请刷新重试。");});
-    return()=>{controller.abort();abort.current?.abort();};
-  },[]);
 
   useEffect(()=>{
     if(!isMobile)return;
@@ -114,23 +110,34 @@ export default function CommuteApp() {
     return()=>media.removeEventListener("change",update);
   },[]);
 
-  const verify=useCallback(async(place:Place,ids:string[],{resetResults=false,refresh=false}:{resetResults?:boolean;refresh?:boolean}={})=>{
-    if(!ids.length)return;
+  const verify=useCallback(async(place:Place,id:string,{resetResults=false,refresh=false}:{resetResults?:boolean;refresh?:boolean}={})=>{
     abort.current?.abort();
     const controller=new AbortController();abort.current=controller;const token=++requestId.current;
+    const keep=refresh&&!!results[id]?.plans.length;
     if(resetResults)settled.current.clear();
-    setResults(previous=>{
-      const next=resetResults?{}:{...previous};
-      for(const id of ids)next[id]={officeId:id,plans:[],checked:0,complete:false,errors:[],measuredAt:new Date().toISOString()};
-      return next;
-    });
-    if(resetResults||ids.includes(activeRef.current)){manualPlan.current=false;setSelectedPlan(null);}
-    setLoading(true);setQueryStage(firstQueryStage(coverage,ids[0],place.location));setQueryStopped(false);setError("");setMobileOpen(true);setCurrentOffice(ids[0]);
+    settled.current.delete(id);
+    setFeedback(previous=>resetResults?{}:{...previous,[id]:{retained:keep}});
+    if(!keep){
+      setResults(previous=>({...(resetResults?{}:previous),[id]:{officeId:id,plans:[],checked:0,complete:false,errors:[],measuredAt:new Date().toISOString()}}));
+      manualPlan.current=false;setSelectedPlan(null);
+    }
+    setLoading(true);setQueryStage(firstQueryStage(coverage,id,place.location));setError("");setMobileOpen(true);setCurrentOffice(id);
+    const fail=(message:string)=>{
+      const retained=keep&&!settled.current.has(id);
+      if(retained)settled.current.add(id);
+      setFeedback(previous=>({...previous,[id]:{message,retained}}));
+    };
     try {
-      const response=await fetch("/api/verify",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({location:place.location,name:place.name,poiId:placePoiId(place),officeIds:ids,refresh}),signal:controller.signal});
-      if(!response.ok){const data=await response.json() as {error?:string};throw new Error(data.error??"路线查询失败，请重试。");}
-      if(!response.body)throw new Error("未取得路线结果，请重试。");
-      const reader=response.body.getReader(),decoder=new TextDecoder();let pending="",finished=false;
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(90000)]);
+      const response=await fetch("/api/verify",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({location:place.location,name:place.name,poiId:placePoiId(place),officeIds:[id],refresh}),signal});
+      if(token!==requestId.current)return;
+      if(!response.ok){
+        const data=await response.json().catch(()=>null) as {error?:string}|null;
+        if(token===requestId.current)fail(userMessage(data?.error,"路线查询暂时不可用"));
+        return;
+      }
+      if(!response.body){fail("未收到路线结果");return;}
+      const reader=response.body.getReader(),decoder=new TextDecoder();let pending="",finished=false,reported=false;
       const hydratePreparedPaths=(plan:Plan,preparedPlanId=plan.id)=>{
         const base=Object.values(railRef.current?.plans[plan.officeId]??{}).find(candidate=>candidate.id===preparedPlanId);
         if(!base)return plan;
@@ -141,10 +148,8 @@ export default function CommuteApp() {
       };
       const handle=(event:any)=>{
         if(token!==requestId.current)return;
-        if(event.type==="office-start"){
-          settled.current.delete(event.officeId);setCurrentOffice(event.officeId);
-          setResults(previous=>({...previous,[event.officeId]:{officeId:event.officeId,plans:[],checked:0,complete:false,errors:[],measuredAt:new Date().toISOString()}}));
-        }
+        if(event.officeId&&event.officeId!==id)return;
+        if(keep&&(event.type==="plan"||event.type==="local-search"))return;
         if((event.type==="stage"||event.type==="office-start")&&Object.hasOwn(QUERY_STAGE_LABEL,event.stage))setQueryStage(event.stage as QueryStage);
         if(event.type==="local-search")setResults(previous=>{
           const old=previous[event.officeId];
@@ -160,14 +165,20 @@ export default function CommuteApp() {
           if(!manualPlan.current&&plan.qualified&&plan.officeId===activeRef.current)setSelectedPlan(old=>old&&old.officeId===plan.officeId&&old.duration<=plan.duration?old:plan);
         }
         if(event.type==="office-result"){
-          const next=event.result as Verification;settled.current.add(next.officeId);
+          const next=event.result as Verification;
+          if(next.officeId!==id)return;
+          if(keep&&!next.plans.length){
+            reported=true;fail(userMessage(next.errors?.[0],"未收到新的路线结果"));return;
+          }
+          settled.current.add(id);
+          setFeedback(previous=>({...previous,[id]:{}}));
           next.plans=next.plans.map(plan=>hydratePreparedPaths(plan));
           setResults(previous=>({...previous,[next.officeId]:next}));
           if(next.officeId===activeRef.current)setSelectedPlan(previous=>manualPlan.current
             ?next.plans.find(plan=>plan.id===previous?.id)??null
             :visiblePlans(next.plans).find(plan=>plan.qualified)??null);
         }
-        if(event.type==="error")setError(event.message);
+        if(event.type==="error"){reported=true;fail(userMessage(event.message,"核验中断"));}
         if(event.type==="done")finished=true;
       };
       while(true){
@@ -176,30 +187,33 @@ export default function CommuteApp() {
         for(const line of lines)if(line.trim())handle(JSON.parse(line));
       }
       pending+=decoder.decode();if(pending.trim())handle(JSON.parse(pending));
-      if(!finished&&!controller.signal.aborted&&token===requestId.current)setError("查询中断，已有结果已保留，请重试。");
+      if(!reported&&(!finished||!settled.current.has(id))&&token===requestId.current)fail("核验中断");
     } catch(reason) {
-      if((reason as Error).name!=="AbortError"&&token===requestId.current)setError(reason instanceof Error?reason.message:"查询未完成，请重试。");
+      if(!controller.signal.aborted&&token===requestId.current)fail(requestFailure(reason,"路线查询"));
     } finally {
       if(token===requestId.current){setLoading(false);setCurrentOffice("");}
     }
-  },[coverage]);
+  },[coverage,results]);
 
-  const choose=useCallback((place:Place)=>{
+  function choose(place:Place){
     const point={...place,location:place.entrance??place.location};
     setPendingPick(null);setHome(point);setQuery(place.name);setSearchOpen(false);setActiveTool(null);setSearchRequest(null);setSearching(false);searchInput.current?.blur();
-    setRecentPlaces(previous=>rememberPlace(previous,point));
+    saved.remember(point);
     mobileContent.current?.scrollTo({top:0});
-    verify(point,[activeId],{resetResults:true});
-  },[verify,activeId]);
+    verify(point,activeId,{resetResults:true});
+  }
 
   useEffect(()=>{
     if(!searchRequest?.remote)return;
     const controller=new AbortController();
     (async()=>{
       try {
-        const response=await fetch(`/api/search?q=${encodeURIComponent(searchRequest.query)}`,{signal:controller.signal});
-        const data=await response.json() as {error?:string;places?:Place[]};
-        if(!response.ok)throw new Error(data.error??"搜索失败，请重试。");
+        const response=await fetch(`/api/search?q=${encodeURIComponent(searchRequest.query)}`,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+        const data=await response.json().catch(()=>null) as {error?:string;places?:Place[]}|null;
+        if(!response.ok||data?.error||!Array.isArray(data?.places)){
+          if(!controller.signal.aborted)setSearchError(userMessage(data?.error,"地点搜索暂时不可用"));
+          return;
+        }
         if(controller.signal.aborted)return;
         const remotePlaces=data.places??[];
         if(!searchRequest.localCount)setPlaces(remotePlaces);
@@ -209,14 +223,21 @@ export default function CommuteApp() {
           return [...merged.values()];
         });
       } catch(reason) {
-        if(!controller.signal.aborted)setSearchError((reason as Error).message);
+        if(!controller.signal.aborted)setSearchError(requestFailure(reason,"地点搜索"));
       } finally {if(!controller.signal.aborted)setSearching(false);}
     })();
     return()=>controller.abort();
   },[searchRequest]);
 
   function submitSearch(){
-    const value=query.trim();if(value.length<2)return;
+    const value=query.trim();
+    setMobileOpen(true);
+    if(value.length<2||value.length>80){
+      setPlaces([]);setOption(-1);setActiveTool(null);setSearching(false);
+      setSearchRequest({query:value,remote:false,localCount:0});setSearchOpen(true);
+      setSearchError(value.length<2?"请至少输入 2 个字":"搜索内容不能超过 80 个字");return;
+    }
+    if(searching)return;
     const local=searchResidences(value);
     const remote=local.length===0;
     mobileContent.current?.scrollTo({top:0});
@@ -240,17 +261,24 @@ export default function CommuteApp() {
   },[pendingPick]);
 
   function stopVerification(){
-    abort.current?.abort();requestId.current++;setLoading(false);setCurrentOffice("");setQueryStopped(true);
+    abort.current?.abort();requestId.current++;
+    if(feedback[currentOffice]?.retained)settled.current.add(currentOffice);
+    setFeedback(previous=>({...previous,[currentOffice]:{...previous[currentOffice],stopped:true}}));
+    setLoading(false);setCurrentOffice("");
   }
   function switchOffice(id:string){
     try {localStorage.setItem(OFFICE_SELECTED_KEY,"1");}catch {setStorageError("浏览器未能保存设置或地点。");}
-    if(isMobile&&needsOffice)setNeedsOffice(false);
-    if(!(isMobile&&needsOffice&&activeTool==="residences"))setActiveTool("office");
-    setMobileOpen(true);
+    setNeedsOffice(false);
+    setActiveTool(confirmed||isMobile?null:"office");
+    setMobileOpen(true);setError("");setPendingPick(null);
     if(id===activeId)return;
+    if(loading)stopVerification();
     setActiveId(id);activeRef.current=id;manualPlan.current=false;
-    setSelectedPlan(visiblePlans(results[id]?.plans).find(plan=>plan.qualified)??null);
-    if(home&&!settled.current.has(id))verify(home,[id]);
+    setSelectedPlan(confirmed?visiblePlans(results[id]?.plans).find(plan=>plan.qualified)??null:null);
+    if(home&&confirmed&&!settled.current.has(id))verify(home,id);
+  }
+  function retryVerification(){
+    if(home&&confirmed&&!loading)verify(home,activeId,{refresh:true});
   }
   function openMcpSetup(){
     setSearchOpen(false);
@@ -262,14 +290,14 @@ export default function CommuteApp() {
   }
   function reset(){
     abort.current?.abort();requestId.current++;settled.current.clear();
-    setLoading(false);setCurrentOffice("");setQueryStopped(false);setPendingPick(null);setHome(null);setResults({});setSelectedPlan(null);
+    setLoading(false);setCurrentOffice("");setFeedback({});setPendingPick(null);setHome(null);setResults({});setSelectedPlan(null);
     setQuery("");setPlaces([]);setSearchRequest(null);setSearching(false);setSearchOpen(false);setActiveTool(null);setError("");setSearchError("");searchInput.current?.focus();
   }
   function pick(location:Coord,name?:string,poiId?:string,typeLabel?:string){
-    if(isMobile&&needsOffice){setMobileOpen(true);return;}
+    if(!offices.length||(isMobile&&needsOffice)||range.error){setMobileOpen(true);return;}
     if(!withinShenzhen(location)){setError("请选择深圳范围内的位置。");return;}
     if(loading)stopVerification();
-    setPendingPick({location,name:name?.trim().slice(0,120)||"地图选点",poiId:amapPoiId(poiId),typeLabel});setSearchOpen(false);setActiveTool(null);
+    setError("");setPendingPick({location,name:name?.trim().slice(0,120)||"地图选点",poiId:amapPoiId(poiId),typeLabel});setSearchOpen(false);setActiveTool(null);
     if(window.matchMedia("(max-width: 700px)").matches)setMobileOpen(false);
   }
   function confirmPick(){
@@ -285,12 +313,15 @@ export default function CommuteApp() {
       document.getElementById(`place-option-${localCount}`)?.scrollIntoView({block:"nearest"});
     }
   },[showOptions,searchRequest,localCount,searching,places.length]);
-  const activeLoading=loading&&(!settled.current.has(activeId)||currentOffice===activeId);
+  useEffect(()=>{
+    if(config.error||range.error||rail.error)setMobileOpen(true);
+  },[config.error,range.error,rail.error]);
+  const activeLoading=loading&&currentOffice===activeId;
   const homeSaved=!!home&&favorites.some(point=>placeKey(point)===placeKey(home));
   const expandedTool=isMobile&&needsOffice?"office":activeTool;
   const contentTool=expandedTool??lastTool;
   useEffect(()=>{if(expandedTool)setLastTool(expandedTool);},[expandedTool]);
-  const showAnalysis=!expandedTool&&!showOptions&&query.trim()===home?.name;
+  const showAnalysis=!expandedTool&&!showOptions&&confirmed;
   const closeSearchLists=(event:FocusEvent<HTMLElement>)=>{if(!event.currentTarget.contains(event.relatedTarget))setSearchOpen(false);};
   const officeField=(<fieldset className="office-section"><legend className="field-label">{isMobile&&needsOffice?"选择办公工区":"办公工区"}</legend>
             <div className="office-cards">
@@ -302,7 +333,7 @@ export default function CommuteApp() {
                   <Indicator size={14} strokeWidth={1.7} aria-hidden="true"/><span className="office-choice-name">{officeNames[office.id]??office.name}</span>
                 </label>;
               })}
-              {!offices.length&&<span className="office-placeholder" role="status">加载工区…</span>}
+              {!config.error&&!offices.length&&<span className="office-placeholder" role="status">加载工区…</span>}
             </div>
           </fieldset>);
   const layerField=(<div className="layer-settings">
@@ -311,7 +342,7 @@ export default function CommuteApp() {
       <div className="layer-chips">
         {modes.map(mode=><label key={mode} className={`layer-chip ${mode}`}>
           <input type="checkbox" aria-label={`${MODE_LABEL[mode]} ${mode==="walking"?"30":"20"}分钟`} checked={layers[mode]} onChange={event=>setLayers(previous=>({...previous,[mode]:event.target.checked}))}/>
-          <span className="layer-check" aria-hidden="true"><Check size={12}/></span><span>{mode==="walking"?"步行 30分":mode==="bicycling"?"骑行 20分":"地铁 20分"}</span>
+          <span className="layer-check" aria-hidden="true"><Check size={12}/></span><span>{(mode==="walking"?"步行":mode==="bicycling"?"骑行":"地铁")+" "+LIMITS[mode]/60+"分"}</span>
         </label>)}
       </div>
     </fieldset>
@@ -331,16 +362,16 @@ export default function CommuteApp() {
   </div>);
   const searchField=(<div className={`search-input ${searchOpen?"focused":""}`}>
               <Search size={18} aria-hidden="true"/>
-              <input ref={searchInput} id="place-query" value={query} disabled={isMobile&&needsOffice} placeholder={isMobile&&needsOffice?"先选择办公工区":"搜索小区或地址"} aria-label="搜索小区或地址" role="combobox" aria-expanded={showOptions} aria-controls="place-options" aria-activedescendant={option>=0&&places[option]?`place-option-${option}`:undefined} aria-autocomplete="list" aria-describedby={searchError?"search-error":undefined} autoComplete="off" enterKeyHint="search"
+              <input ref={searchInput} id="place-query" value={query} disabled={!offices.length||(isMobile&&needsOffice)} placeholder={config.error?"工区暂不可用":isMobile&&needsOffice?"先选择办公工区":"搜索小区或地址"} aria-label="搜索小区或地址" role="combobox" aria-expanded={showOptions} aria-controls="place-options" aria-activedescendant={showOptions&&option>=0&&places[option]?`place-option-${option}`:undefined} aria-autocomplete="list" aria-invalid={!!searchError&&!!showOptions} aria-describedby={showOptions&&searchError?"search-error":undefined} autoComplete="off" enterKeyHint="search"
                 onFocus={()=>{setActiveTool(null);if(isMobile)setMobileOpen(true);if(searchRequest?.query===query.trim())setSearchOpen(true);}}
-                onChange={event=>{setQuery(event.target.value);setSearchOpen(false);setActiveTool(null);setSearchRequest(null);setSearching(false);setSearchError("");setOption(-1);}}
+                onChange={event=>{if(loading)stopVerification();setPendingPick(null);setError("");setQuery(event.target.value);setSearchOpen(false);setActiveTool(null);setSearchRequest(null);setSearching(false);setSearchError("");setOption(-1);}}
                 onKeyDown={event=>{
                   if(event.key==="Enter"){
                     if(event.nativeEvent.isComposing||event.keyCode===229)return;event.preventDefault();
                     if(showOptions&&option>=0&&places[option])choose(places[option]);else submitSearch();
                   }
                   if(event.key==="ArrowDown"&&searchRequest?.query===query.trim()&&places.length){event.preventDefault();setSearchOpen(true);setOption(index=>(index+1)%places.length);}
-                  if(event.key==="ArrowUp"&&searchRequest?.query===query.trim()&&places.length){event.preventDefault();setSearchOpen(true);setOption(index=>(index-1+places.length)%places.length);}
+                  if(event.key==="ArrowUp"&&searchRequest?.query===query.trim()&&places.length){event.preventDefault();setSearchOpen(true);setOption(index=>index<0?places.length-1:(index-1+places.length)%places.length);}
                   if(event.key==="Escape"){setSearchOpen(false);setActiveTool(null);setOption(-1);}
                 }}/>
               {searching?<LoaderCircle className="spin" size={17} aria-label="正在搜索"/>:query?<button className="icon-button" aria-label="清除地点" onClick={reset}><X size={17}/></button>:null}
@@ -348,34 +379,35 @@ export default function CommuteApp() {
   const searchChoices=(<>
     <AnimatedCollapse open={showOptions} className="search-reveal">
             <div className="search-options" id="place-options" role="listbox" aria-label="搜索结果" aria-busy={searching}>
-              {places.map((place,index)=><button id={`place-option-${index}`} key={place.id} role="option" aria-selected={option===index} className={option===index?"highlighted":""} onMouseDown={event=>event.preventDefault()} onClick={()=>choose(place)}>
+              {places.map((place,index)=><button id={`place-option-${index}`} key={place.id} role="option" aria-selected={option===index} className={option===index?"highlighted":""} onMouseMove={()=>{if(option!==index)setOption(index);}} onMouseDown={event=>event.preventDefault()} onClick={()=>choose(place)}>
                 <MapPin size={17} aria-hidden="true"/><span><strong>{place.name}</strong>{place.address&&<small>{place.address}</small>}</span>
               </button>)}
             </div>
-            {searching?<p className="search-message" role="status">{localCount?"正在搜索更多…":"正在搜索…"}</p>:searchError?<p className="search-message query-error" id="search-error" role="alert">{searchError}</p>:searchRequest?.remote&&places.length===localCount?<p className="search-message" role="status">{localCount?"未找到更多地点":"未找到地点"}</p>:null}
-            {canSearchMore&&<button type="button" className="text-button search-more" onClick={searchMore}>搜索更多</button>}
+            {searching?<p className="search-message" role="status">{localCount?"正在搜索更多…":"正在搜索…"}</p>:searchError?<InlineNotice id="search-error" onAction={searchRequest?.remote?(localCount?searchMore:submitSearch):undefined}>{searchError}</InlineNotice>:searchRequest?.remote&&places.length===localCount?<p className="search-message" role="status">{localCount?"未找到更多地点":"未找到地点"}</p>:null}
+            {canSearchMore&&!searchError&&<button type="button" className="text-button search-more" onClick={searchMore}>搜索更多</button>}
             </AnimatedCollapse>
   </>);
   const analysis=(<>
-    {showAnalysis&&home&&<div className="selected-home"><span>拖动标记可调整入口</span><div className="selected-home-actions"><button className="icon-button place-save-button" aria-label={homeSaved?"取消收藏地点":"收藏地点"} title={homeSaved?"取消收藏":"收藏地点"} aria-pressed={homeSaved} onClick={()=>setFavorites(previous=>toggleFavorite(previous,home))}><Star size={16} fill={homeSaved?"currentColor":"none"} aria-hidden="true"/></button><button className="text-button" onClick={()=>verify(home,[activeId],{refresh:true})} disabled={loading}><RotateCw size={13} aria-hidden="true"/>重新核验</button></div></div>}
-          {storageError&&<p className="storage-error" role="status">{storageError}</p>}
-          {showAnalysis&&home&&<RouteResults key={`${activeId}:${home.id}:${home.location.join(",")}`} result={result} plans={plans} selectedPlan={selectedPlan} loading={activeLoading} queryStage={queryStage} stopped={queryStopped&&!settled.current.has(activeId)} error={error} onStop={stopVerification} onSelect={plan=>{manualPlan.current=true;setSelectedPlan(selectedPlan?.id===plan.id?null:plan);}}/>}
-          {!home&&error&&<p className="query-error" role="alert">{error}</p>}
+    {showAnalysis&&home&&<div className="selected-home"><span>拖动标记可调整入口</span><div className="selected-home-actions"><button className="icon-button place-save-button" aria-label={homeSaved?"取消收藏地点":"收藏地点"} title={homeSaved?"取消收藏":"收藏地点"} aria-pressed={homeSaved} onClick={()=>saved.favorite(home)}><Star size={16} fill={homeSaved?"currentColor":"none"} aria-hidden="true"/></button>{(loading||(!state?.message&&!state?.stopped&&!result?.errors.length))&&<button className="text-button" onClick={retryVerification} disabled={loading}><RotateCw size={13} aria-hidden="true"/>重新核验</button>}</div></div>}
+
+          {showAnalysis&&home&&<RouteResults key={`${activeId}:${home.id}:${home.location.join(",")}`} result={result} plans={plans} selectedPlan={selectedPlan} loading={activeLoading} queryStage={queryStage} stopped={!!state?.stopped} retained={!!state?.retained} error={state?.message??""} onRetry={retryVerification} onStop={stopVerification} onSelect={plan=>{manualPlan.current=true;setSelectedPlan(selectedPlan?.id===plan.id?null:plan);}}/>}
+
           {loading&&!activeLoading&&<div className="background-check" role="status"><LoaderCircle size={14} className="spin" aria-hidden="true"/><span>正在查询{QUERY_STAGE_LABEL[queryStage]}方案</span><button className="text-button" onClick={stopVerification}>停止</button></div>}
   </>);
   function toggleTool(tool:PanelTool){
     if(isMobile&&needsOffice&&tool!=="office")return;
     const next=expandedTool===tool&&(!isMobile||mobileOpen)?null:tool;
-    setSearchOpen(false);setActiveTool(next);searchInput.current?.blur();
-    if(isMobile)setMobileOpen(next!==null||!!home);
+    if(tool==="residences")setVisitedList(true);
+    setPendingPick(null);setSearchOpen(false);setActiveTool(next);searchInput.current?.blur();
+    if(isMobile)setMobileOpen(next!==null||!!home||!!config.error||!!range.error||!!rail.error);
     mobileContent.current?.scrollTo({top:0});
   }
   const toolEntries=(<div className="query-tools" role="group" aria-label="地图功能">{panelTools.map(({id,label,icon:Icon})=><button key={id} id={`query-tool-${id}`} className={expandedTool===id?"is-active":""} aria-expanded={expandedTool===id&&(!isMobile||mobileOpen)} aria-controls="query-tool-content" disabled={isMobile&&needsOffice&&id!=="office"} onClick={()=>toggleTool(id)}><Icon size={15} aria-hidden="true"/>{label}</button>)}</div>);
-  const toolContent=(<AnimatedCollapse open={!!expandedTool} id="query-tool-content" className="query-tool-reveal"><div key={contentTool} className="query-tool-panel" data-tool={contentTool??undefined} role={contentTool?"region":undefined} aria-labelledby={contentTool?`query-tool-${contentTool}`:undefined}>
-    {contentTool==="office"&&officeField}
-    {contentTool==="residences"&&<ResidenceList key={activeId} coverage={coverage} officeId={activeId} officeLocation={offices.find(office=>office.id===activeId)?.entrance} onPick={pick}/>}
+  const toolContent=(<AnimatedCollapse open={!!expandedTool} id="query-tool-content" className="query-tool-reveal"><div className="query-tool-panel" data-tool={contentTool??undefined} role={contentTool?"region":undefined} aria-labelledby={contentTool?`query-tool-${contentTool}`:undefined}>
+    {contentTool==="office"&&!config.error&&officeField}
+    {visitedList&&<div className="residence-slot" hidden={contentTool!=="residences"}><ResidenceList key={activeId} coverage={coverage} officeId={activeId} officeLocation={offices.find(office=>office.id===activeId)?.entrance} onPick={pick}/></div>}
     {contentTool==="layers"&&layerField}
-    {contentTool==="history"&&<SavedPlaces recent={recentPlaces} favorites={favorites} view={savedView} onView={setSavedView} onChoose={choose} onFavorite={point=>setFavorites(previous=>toggleFavorite(previous,point))} onClearRecent={()=>setRecentPlaces([])}/>}
+    {contentTool==="history"&&<SavedPlaces recent={recentPlaces} favorites={favorites} view={savedView??(!recentPlaces.length&&favorites.length?"favorites":"recent")} onView={setSavedView} onChoose={choose} onFavorite={saved.favorite} onClearRecent={()=>{setSavedView("recent");setCleared(recentPlaces);saved.clear();}}/>}
     {contentTool==="rules"&&<div className="tool-rules">
       <div className="tool-limits">{modes.map(mode=><div className={mode} key={mode}><span><ModeIcon mode={mode} size={14}/>{mode==="walking"?"步行":mode==="bicycling"?"自行车":"地铁"}</span><strong>{LIMITS[mode]/60}<small>分内</small></strong></div>)}</div>
       <ul className="tool-rule-list">
@@ -400,7 +432,7 @@ export default function CommuteApp() {
     if(mobileOpen){setSearchOpen(false);setActiveTool(null);searchInput.current?.blur();}
     setMobileOpen(open=>!open);
   }
-  const hasBody=!!(expandedTool||showOptions||(showAnalysis&&home)||storageError||error||(loading&&!activeLoading));
+  const hasBody=!!(expandedTool||showOptions||(showAnalysis&&home)||config.error||range.error||rail.error||storageError||saved.failed||error||(loading&&!activeLoading));
   const queryHeader=(<div className="query-header">
     <div className="query-title-row">
       <h1 className="search-panel-title"><MapPin size={19} aria-hidden="true"/><span>深圳房补地图</span><span className="brand-signature"><span>for</span><span className="brand-badge">Bytedancers</span></span></h1>
@@ -413,15 +445,21 @@ export default function CommuteApp() {
     {toolEntries}
   </div>);
   const queryBody=(<div className={`query-content ${hasBody?"has-content":""}`}>
+    {config.error&&<InlineNotice onAction={config.retry}>{config.error}</InlineNotice>}
+    {range.error&&<InlineNotice onAction={range.retry}>{range.error}</InlineNotice>}
+    {rail.error&&<InlineNotice onAction={rail.retry}>{rail.error}</InlineNotice>}
+    {error&&<InlineNotice action="关闭" onAction={()=>setError("")}>{error}</InlineNotice>}
+    {storageError&&<InlineNotice>{storageError}</InlineNotice>}
+    {saved.failed&&<InlineNotice onAction={saved.retry}>地点仅保留在当前页面，浏览器存储不可用</InlineNotice>}
+    {cleared&&contentTool==="history"&&<InlineNotice tone="info" action="撤销" onAction={()=>{saved.restore(cleared);setCleared(null);}}>已清空最近地点</InlineNotice>}
     {toolContent}
     {!(isMobile&&needsOffice)&&searchChoices}
     {!(isMobile&&needsOffice)&&analysis}
   </div>);
 
   return <main className="atlas-app">
-    <FeatureNotice onTry={openMcpSetup}/>
     <McpSetupDialog open={mcpSetupOpen} onClose={closeMcpSetup}/>
-    <div className={`workspace ${mobileOpen?"is-panel-open":""}`} style={isMobile&&mobileHeight?{"--mobile-viewport-height":`${mobileHeight}px`} as CSSProperties:undefined}>
+    <div className={`workspace ${pendingPick?"is-picking":""} ${confirmed&&!expandedTool&&!showOptions?"has-route":""} ${mobileOpen?"is-panel-open":""}`} style={isMobile&&mobileHeight?{"--mobile-viewport-height":`${mobileHeight}px`} as CSSProperties:undefined}>
       <div className={`panel-columns ${mobileOpen?"is-open":""} ${expandedTool==="residences"&&(!isMobile||mobileOpen)?"is-residence-panel":""}`}>
       <aside id="place-query-panel" className={`side-panel query-stack ${isMobile?"mobile-panel":"search-panel"}`} aria-label="工区、图层与地点查询" onBlur={closeSearchLists}>
         {queryHeader}
@@ -434,7 +472,7 @@ export default function CommuteApp() {
         <Plug size={19} aria-hidden="true"/>
         <span className="mcp-entry-title">MCP 接入<span className="mcp-entry-new">New</span></span>
       </button>
-      <AtlasMap offices={offices} activeId={activeId} showAll={false} showAllPlaces={showAllPlaces} layers={layers} coverage={coverage} home={home} plan={selectedPlan} pendingPick={pendingPick} onPick={pick} onConfirmPick={confirmPick} onCancelPick={()=>{setPendingPick(null);setMobileOpen(true);}} mobileOpen={mobileOpen}/>
+      <AtlasMap jsKey={config.value?.jsKey} offices={offices} activeId={activeId} showAll={false} showAllPlaces={showAllPlaces} layers={layers} coverage={coverage} home={confirmed?home:null} plan={confirmed?selectedPlan:null} pendingPick={pendingPick} onPick={pick} onConfirmPick={confirmPick} onCancelPick={()=>{setPendingPick(null);setMobileOpen(true);}} mobileOpen={mobileOpen}/>
     </div>
   </main>;
 }

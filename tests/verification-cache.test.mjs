@@ -91,3 +91,16 @@ test('a return result masks only the final residence label and keeps the office 
     assert.equal(reused.plans[0].legs.at(-1).to,'当前地点');
   }finally{db.close();}
 });
+
+test('invalidation respects newer responses and prevents late stale writes',async()=>{
+  const {cache,db}=await harness();
+  try{
+    await cache.writeSharedVerification('k',result(1860),start);
+    await cache.invalidateVerification('k',start+200);
+    await cache.writeSharedVerification('k',result(1920),start+100);
+    assert.equal(await cache.readSharedVerification('k','A'),null);
+    await cache.writeSharedVerification('k',result(1500),start+500);
+    await cache.invalidateVerification('k',start+300);
+    assert.equal((await cache.readSharedVerification('k','A')).plans[0].duration,1500);
+  }finally{db.close();}
+});

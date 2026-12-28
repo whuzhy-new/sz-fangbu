@@ -112,10 +112,11 @@ async function checkRoutes(services:HousingLookup, signal:AbortSignal, place:Pla
   };
   return {
     status, message:messages[status], complete, errors, checked:summary?.checked ?? null,
-    measured_at:summary?.measuredAt ?? null, shared_result:summary?.reused === true,
+    measured_at:summary?.measuredAt ?? null, shared_result:summary?.reused === true || Object.values(summary?.provenance ?? {}).some(source=>source!=="fresh"),
     routes:plans.slice(0, 6).map(plan => ({
       mode:plan.mode, mode_label:MODE_LABEL[plan.mode], title:plan.title,
       direction:plan.direction ?? "to-office",
+      verification_source:summary?.provenance?.[plan.direction ?? "to-office"] ?? (summary?.reused ? "shared" : "fresh"),
       direction_label:plan.direction === "to-home" ? "工区到住宅" : "住宅到工区",
       duration_minutes:plan.duration / 60, limit_minutes:plan.limit / 60,
       qualified:plan.qualified, measured_at:plan.measuredAt, source:plan.source,

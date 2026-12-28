@@ -66,6 +66,7 @@ async function verify({surface={},direct={},access=200,fixed=[720,150],officeIds
     '@/lib/metro-gates':metroGates,
     '@/lib/verification-cache':{
       verificationCacheKey:(...args)=>JSON.stringify(args),
+      async invalidateVerification(key){sharedCache?.delete(key);},
       async readSharedVerification(key){const hit=sharedCache?.get(key);return hit?{...hit,reused:true,checked:0}:null;},
       async writeSharedVerification(key,result){if(result.complete&&result.plans.length)sharedCache?.set(key,result);},
     },
@@ -694,4 +695,25 @@ test('return fallback ranks gate-to-home and keeps its independent station proof
   assert.equal(plan.direction,'to-home');
   assert.equal(plan.legs[1].from,'粤海门站');
   assert.equal(plan.legs[1].to,'南油站');
+});
+
+test('partial positive refresh invalidates a previous complete negative',async()=>{
+  const sharedCache=new Map();
+  const first=await verify({sharedCache,access:1000});
+  assert.ok(!first.results[0].plans.some(p=>p.qualified));
+  const surface={innovation:{walking:1500,bicycling:'error'}};
+  const second=await verify({sharedCache,refresh:true,surface,access:1000});
+  assert.ok(second.results[0].plans.some(p=>p.qualified));
+  assert.equal(second.results[0].complete,false);
+  const next=await verify({sharedCache,access:1000,surface:{innovation:{walking:1500}}});
+  assert.ok(next.calls.length);
+  assert.ok(next.results[0].plans.some(p=>p.qualified));
+});
+
+test('mixed shared and fresh results keep their direction and source',async()=>{
+  const sharedCache=new Map();
+  await verify({sharedCache,access:1000});
+  const {results:[result]}=await verify({sharedCache,returnRoute:{surface:{walking:1500}}});
+  assert.equal(result.provenance['to-office'],'shared');
+  assert.equal(result.provenance['to-home'],'fresh');
 });

@@ -13,7 +13,7 @@ import type {RecommendedMetro} from "@/lib/full-metro";
 import {hasGateNumber,recommendedStreetGates} from "@/lib/metro-gates";
 import {firstQueryStage} from "@/lib/coverage";
 import type {Coverage} from "@/lib/map-types";
-import {readSharedVerification,verificationCacheKey,writeSharedVerification} from "@/lib/verification-cache";
+import {invalidateVerification,readSharedVerification,verificationCacheKey,writeSharedVerification} from "@/lib/verification-cache";
 import {DURATION_ROUNDING_VERSION,LIMITS,METRO_DRILL_DOWN_FROM,amapPoiId,distanceMeters,qualified,roundLeg,sumLegDurations,withinShenzhen,type Coord,type Leg,type LocalSearch,type Plan,type QueryStage,type Verification} from "@/lib/commute";
 
 type Prepared={id:string;stationId:string;stationName:string;officeId:string;duration:number;legs:Leg[];measuredAt:string;originalTotalDuration?:number|null;metroApi?:{originName:string;destinationName:string};originalReferenceScope?:string};
@@ -323,24 +323,33 @@ export async function POST(request:Request) {
             unfinished.result.errors.push(pass?"分段比较已到时限，已保留达标方案。":"高德核验超时，已有结果已保留。");
           }
           const final:Verification[]=[];
+          const provenance:NonNullable<Verification["provenance"]>={};
           for(const run of runs){
             const result=run.result;
+            const direction=run.toHome?"to-home":"to-office";
+            if(run.started)provenance[direction]=result.reused?"shared":"fresh";
             if(!result.reused){
               result.complete=result.complete&&run.finished;
               result.errors=[...new Set(result.errors)];
               sortedPlans(result.plans);
               if(run.started&&refresh&&run.cached&&(!result.complete||!result.plans.length)&&!result.plans.some(plan=>plan.qualified)){
-                final.push({...run.cached,errors:["未完成重新核验，已保留上次结果。"]});
+                provenance[direction]="fallback";
+                final.push({...run.cached,errors:[(run.toHome?"返程":"去程")+"未完成重新核验，已保留上次结果。"]});
                 continue;
               }
-              if(run.finished&&run.started&&!stopped())await writeSharedVerification(run.key,result,startedAt);
+              if(run.started&&!stopped()){
+                if((!result.complete||result.errors.length)&&result.plans.some(plan=>plan.qualified)){
+                  // Partial evidence cannot become a full cache hit or leave an older negative in place.
+                  if(run.cached&&!run.cached.plans.some(plan=>plan.qualified))await invalidateVerification(run.key,startedAt);
+                }else if(run.finished)await writeSharedVerification(run.key,result,startedAt);
+              }
             }
             if(run.started||result.errors.length)final.push(result);
           }
           const plans=sortedPlans(final.flatMap(result=>result.plans));
           const result:Verification={officeId:office.id,plans,complete:!stopped()&&finished&&!final.some(r=>r.errors.length),
             checked:final.reduce((sum,r)=>sum+r.checked,0),errors:[...new Set(final.flatMap(r=>r.errors))],measuredAt:final[0]?.measuredAt??measuredAt,
-            localSearch:combineSearch(final),...(final.some(r=>r.reused)&&final.every(r=>r.reused||(!r.plans.length&&!r.errors.length))?{reused:true}:{})};
+            provenance,localSearch:combineSearch(final),...(final.some(r=>r.reused)&&final.every(r=>r.reused||(!r.plans.length&&!r.errors.length))?{reused:true}:{})};
           send({type:"office-result",result});
         }
         send({type:"done"});

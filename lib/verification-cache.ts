@@ -44,3 +44,12 @@ export async function writeSharedVerification(key:string,result:Verification,sta
     console.warn("shared-verification-write-failed");
   }
 }
+
+// Leave a timestamp barrier so an older request cannot restore the superseded verdict.
+export async function invalidateVerification(key:string,startedAt:number):Promise<void> {
+  if(!env.DB)return;
+  try {
+    await env.DB.prepare("INSERT INTO api_cache(key,payload,created_at,expires_at) VALUES(?,'{}',?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload, created_at=excluded.created_at, expires_at=excluded.expires_at WHERE api_cache.created_at<=excluded.created_at")
+      .bind(key,startedAt,startedAt).run();
+  }catch{console.warn("shared-verification-invalidation-failed");}
+}

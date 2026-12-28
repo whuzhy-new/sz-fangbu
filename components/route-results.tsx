@@ -4,6 +4,8 @@ import {ArrowRight,Check,ChevronDown,CircleHelp,ExternalLink,Info,LoaderCircle} 
 import {formatDuration,QUERY_STAGE_LABEL,roundDuration,type Plan,type QueryStage,type Verification} from "@/lib/commute";
 import ModeIcon from "./mode-icon";
 import AnimatedCollapse from "./animated-collapse";
+import InlineNotice from "./inline-notice";
+import {userMessage} from "@/lib/feedback";
 import RouteReviewDialog from "./route-review-dialog";
 
 const date=(value:string)=>new Intl.DateTimeFormat("zh-CN",{month:"numeric",day:"numeric",timeZone:"Asia/Shanghai"}).format(new Date(value));
@@ -39,14 +41,17 @@ function RouteSource({plan,onReview}:{plan:Plan;onReview:()=>void}) {
   </div>;
 }
 
-export default function RouteResults({result,plans,selectedPlan,loading,queryStage,stopped,error,onSelect,onStop}:{
-  result?:Verification;plans:Plan[];selectedPlan:Plan|null;loading:boolean;queryStage:QueryStage;stopped:boolean;error:string;
+export default function RouteResults({result,plans,selectedPlan,loading,queryStage,stopped,retained,error,onRetry,onSelect,onStop}:{
+  result?:Verification;plans:Plan[];selectedPlan:Plan|null;loading:boolean;queryStage:QueryStage;stopped:boolean;retained:boolean;error:string;onRetry:()=>void;
   onSelect:(plan:Plan)=>void;onStop:()=>void;
 }) {
   const [reviewPlan,setReviewPlan]=useState<Plan|null>(null);
   const best=plans.find(p=>p.qualified);
   const comparing=loading&&best?.mode==="metro"&&queryStage==="metro-segmented";
-  const status=best?(comparing?"已达标，继续比较分段方案":"符合房补条件"):loading?`正在查询${QUERY_STAGE_LABEL[queryStage]}方案`:stopped?"核验已停止":error||result?.errors.length||!plans.length?"暂未完成核验":!result?.complete?"暂未确认房补条件":"已查方案超出时限";
+  const issues=error?[error]:result?.errors??[];
+  const warning=[...new Set(issues.map(value=>userMessage(value,"部分路线暂时无法核验")))].join(" ");
+  const previous=retained&&result?.measuredAt?`上次核验 ${new Date(result.measuredAt).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:"";
+  const status=loading&&retained?"正在更新路线":best?(comparing?"已达标，继续比较分段方案":"通勤时间达标"):loading?`正在查询${QUERY_STAGE_LABEL[queryStage]}方案`:stopped?"核验已停止":warning||!plans.length?"暂未完成核验":!result?.complete?"暂未确认通勤时间":"已查方案超出时限";
   const overLimit=plans.filter(plan=>!plan.qualified);
   const renderPlan=(plan:Plan)=>{
     const expandable=plan.mode==="metro";
@@ -54,13 +59,15 @@ export default function RouteResults({result,plans,selectedPlan,loading,querySta
     const open=expandable&&selected;
     const detailsId=`route-${plan.id}`;
     const displayedDuration=roundDuration(plan.duration);
+    const source=result?.provenance?.[plan.direction??"to-office"];
+    const sourceLabel=source==="fallback"?"沿用上次":source==="shared"&&!result?.reused?"云端结果":"";
     const direction=plan.direction==="to-home"?"工区 → 住宅":"住宅 → 工区";
     const showCalculationNote=plan.metroMethod==="segmented"&&plan.source==="amap"&&displayedDuration>=18*60&&displayedDuration<=20*60;
     return <article className={`route-card ${open?"active":""} ${!plan.qualified?"is-over-limit":""}`} key={plan.id}>
       <div className={`route-card-heading ${!expandable?"surface-route":""}`}>
       <button className="route-card-main" aria-expanded={expandable?open:undefined} aria-controls={expandable?detailsId:undefined} aria-pressed={!expandable?selected:undefined} onClick={()=>onSelect(plan)}>
         <span className={`mode-badge ${plan.mode}`}><ModeIcon mode={plan.mode}/></span>
-        <span className="route-card-title"><strong>{plan.title}</strong><small>{direction}{!plan.qualified&&` · 超出 ${formatDuration(plan.duration-plan.limit)}`}</small></span>
+        <span className="route-card-title"><strong>{plan.title}</strong><small>{direction}{sourceLabel&&` · ${sourceLabel} ${date(plan.measuredAt)}`}{!plan.qualified&&` · 超出 ${formatDuration(plan.duration-plan.limit)}`}</small></span>
         <span className="route-card-time"><strong>{formatDuration(plan.duration)}</strong>{plan.qualified&&<Check size={14} aria-label="符合房补条件"/>}</span>
         {expandable&&<ChevronDown size={16} className={open?"rotated":""} aria-hidden="true"/>}
       </button>
@@ -89,19 +96,20 @@ export default function RouteResults({result,plans,selectedPlan,loading,querySta
     </article>;
   };
   return <section className="results-section" aria-label="地点核验结果">
-    <div className={`result-status ${best?"pass":""}`} role="status" aria-live="polite">
-      {best?<Check size={21} aria-hidden="true"/>:loading?<LoaderCircle size={20} className="spin" aria-hidden="true"/>:<CircleHelp size={20} aria-hidden="true"/>}
+    {(loading||(!retained&&plans.length>0)||(!warning&&!stopped))&&<div className={`result-status ${best&&!retained?"pass":""}`} role="status" aria-live="polite">
+      {best&&!retained?<Check size={21} aria-hidden="true"/>:loading?<LoaderCircle size={20} className="spin" aria-hidden="true"/>:<CircleHelp size={20} aria-hidden="true"/>}
       <h2 key={status} className="status-label">{status}</h2>
       {!loading&&result?.reused&&<span className="shared-result-tag" title={`${date(result.measuredAt)} 核验`}>云端结果</span>}
       {loading&&<button className="text-button" onClick={onStop}>停止</button>}
-    </div>
+    </div>}
+    {stopped&&<InlineNotice tone="info" onAction={onRetry}>{retained?`已停止更新，${previous}`:"本次核验已停止"}</InlineNotice>}
     {!best&&result?.localSearch&&<p className="local-search-summary">本地已比较 {result.localSearch.total} 个组合{result.localSearch.bestDuration!==null&&<> · 估算最短 {formatDuration(result.localSearch.bestDuration)}</>}</p>}
-    {error&&<p className="query-error" role="alert">{error}</p>}
+    {!!warning&&!loading&&!stopped&&<InlineNotice onAction={onRetry}>{warning}{previous&&<small>{previous} · 沿用原路线</small>}</InlineNotice>}
     <div className="route-list">
       {plans.filter(plan=>plan.qualified).map(renderPlan)}
       {overLimit.length>0&&<OverLimitPlans defaultOpen={!best}>{overLimit.map(renderPlan)}</OverLimitPlans>}
     </div>
-    {result?.errors.map((message,index)=><p className="result-note" key={index}>{message}</p>)}
+
     <RouteReviewDialog plan={reviewPlan} onClose={()=>setReviewPlan(null)}/>
   </section>;
 }

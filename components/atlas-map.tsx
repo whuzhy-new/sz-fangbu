@@ -7,6 +7,7 @@ import {createCoverageLayer} from "@/lib/coverage-layer";
 import {assessCoverage,assessMapPick,coverageFeatures,COVERAGE_EDGE_METERS} from "@/lib/coverage";
 import {propertyTypeLabel,residences} from "@/lib/residences";
 import stationData from "@/public/data/stations.json";
+import InlineNotice from "./inline-notice";
 import CoverageResult from "./coverage-result";
 declare global{interface Window{AMap:any;_AMapSecurityConfig:{serviceHost:string};}}
 let sdk:Promise<void>|null=null;
@@ -21,7 +22,7 @@ function loadSdk(key:string){
   if(sdk)return sdk;
   sdk=new Promise<void>((resolve,reject)=>{document.getElementById("amap-sdk")?.remove();const script=document.createElement("script");script.id="amap-sdk";script.src=`https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(key)}`;script.onload=()=>resolve();script.onerror=()=>{sdk=null;reject(new Error("地图网络连接失败"));};document.head.appendChild(script);});return sdk;
 }
-export default function AtlasMap({offices,activeId,showAll,showAllPlaces,layers,coverage,home,plan,pendingPick,onPick,onConfirmPick,onCancelPick,mobileOpen}:{offices:Office[];activeId:string;showAll:boolean;showAllPlaces:boolean;layers:Record<Mode,boolean>;coverage:Coverage|null;home:Place|null;plan:Plan|null;pendingPick:MapPick|null;onPick:(c:Coord,name?:string,poiId?:string,typeLabel?:string)=>void;onConfirmPick:()=>void;onCancelPick:()=>void;mobileOpen:boolean}){
+export default function AtlasMap({jsKey,offices,activeId,showAll,showAllPlaces,layers,coverage,home,plan,pendingPick,onPick,onConfirmPick,onCancelPick,mobileOpen}:{jsKey?:string;offices:Office[];activeId:string;showAll:boolean;showAllPlaces:boolean;layers:Record<Mode,boolean>;coverage:Coverage|null;home:Place|null;plan:Plan|null;pendingPick:MapPick|null;onPick:(c:Coord,name?:string,poiId?:string,typeLabel?:string)=>void;onConfirmPick:()=>void;onCancelPick:()=>void;mobileOpen:boolean}){
   const container=useRef<HTMLDivElement>(null),map=useRef<any>(null),areas=useRef<any[]>([]),markers=useRef<any[]>([]),lines=useRef<any[]>([]),pin=useRef<any>(null),pick=useRef(onPick);
   const coverageLayer=useRef<ReturnType<typeof createCoverageLayer>|null>(null);
   const allPlaces=useRef(showAllPlaces),pickLabel=useRef(onPick);
@@ -33,21 +34,29 @@ export default function AtlasMap({offices,activeId,showAll,showAllPlaces,layers,
   const pendingLocation=pendingPick?.location??null;
   const pendingAssessment=useMemo(()=>pendingLocation?assessCoverage(coverage,activeId,pendingLocation,COVERAGE_EDGE_METERS):null,[coverage,activeId,pendingLocation]);
   const pendingPermission=useMemo(()=>pendingLocation?assessMapPick(coverage,activeId,pendingLocation):null,[coverage,activeId,pendingLocation]);
+  const card=useRef<HTMLDivElement>(null);
   const padding=()=>{
     const panels=document.querySelector(".panel-columns")?.getBoundingClientRect(),canvas=container.current?.getBoundingClientRect();
     // AMap's order is top, bottom, left, right (not CSS shorthand).
     const left=window.innerWidth<=700?24:(panels?.right??696)-(canvas?.left??0)+32;
-    if(pendingLocation)return [Math.min(320,(canvas?.height??600)-80),56,left,window.innerWidth<=700?24:64];
     if(window.innerWidth<=700){
-      const header=document.querySelector(".query-header")?.getBoundingClientRect().height??120;
-      const body=mobileOpen?(document.querySelector(".mobile-panel-body")?.getBoundingClientRect().height??0):0;
-      return [Math.min((panels?.top??12)-(canvas?.top??0)+header+body+24,Math.max(80,(canvas?.height??600)-160)),56,24,24];
+      const panel=document.querySelector(".query-stack")?.getBoundingClientRect();
+      const height=canvas?.height??innerHeight;
+      const bottom=pendingLocation?(card.current?.offsetHeight??240)+28:home?100:48;
+      const requested=(panel?.bottom??0)-(canvas?.top??0)+52;
+      return [Math.max(0,Math.min(requested,height-bottom-60)),bottom,24,pendingLocation?24:72];
+    }
+    if(pendingLocation){
+      const height=canvas?.height??innerHeight;
+      const top=(card.current?.offsetHeight??276)+64;
+      return [Math.min(top,height-104),48,left,40];
     }
     return [96,56,left,64];
   };
   useEffect(()=>{
+    if(jsKey===undefined)return;
     let alive=true,instance:any,clickTimer:ReturnType<typeof setTimeout>|undefined,lastHotspotAt=-Infinity;setReady(false);setError("");
-    (async()=>{try{const config=await fetch("/api/config").then(r=>r.json()) as {jsKey:string};if(!config.jsKey)throw new Error("地图服务尚未配置");window._AMapSecurityConfig={serviceHost:window.location.origin+"/_AMapService"};await loadSdk(config.jsKey);if(!alive||!container.current)return;
+    (async()=>{try{if(!jsKey)throw new Error("地图服务尚未配置");window._AMapSecurityConfig={serviceHost:window.location.origin+"/_AMapService"};await loadSdk(jsKey);if(!alive||!container.current)return;
       instance=new window.AMap.Map(container.current,{zoom:13,center:[113.941,22.518],viewMode:"2D",mapStyle:"amap://styles/whitesmoke",features:[...BASE_FEATURES],labelzIndex:130,resizeEnable:true,showIndoorMap:false,isHotspot:true,zooms:[10,19]});map.current=instance;
       pickLabel.current=(location,name,poiId,typeLabel)=>{
         clearTimeout(clickTimer);lastHotspotAt=performance.now();
@@ -64,9 +73,9 @@ export default function AtlasMap({offices,activeId,showAll,showAllPlaces,layers,
       instance.on("hotspotclick",(event:any)=>{
         if(allPlaces.current)pickLabel.current([event.lnglat.lng,event.lnglat.lat],event.name,event.id,mapPlaceTypes.get(event.id));
       });
-    }catch(e){if(alive)setError(e instanceof Error?e.message:"地图暂时无法加载");}})();
+    }catch{if(alive)setError(jsKey?"地图加载失败，仍可搜索地点":"地图服务尚未配置");}})();
     return()=>{alive=false;clearTimeout(clickTimer);instance?.destroy();if(map.current===instance)map.current=null;areas.current=[];markers.current=[];lines.current=[];pin.current=null;};
-  },[retry]);
+  },[retry,jsKey]);
   useEffect(()=>{
     if(!ready||!map.current)return;
     const m=map.current;
@@ -142,10 +151,29 @@ export default function AtlasMap({offices,activeId,showAll,showAllPlaces,layers,
     if(!ready||!map.current)return;const m=map.current;m.remove(lines.current);lines.current=[];if(!plan||pendingLocation)return;
     for(const leg of plan.legs)for(const path of leg.paths){if(path.length>1)lines.current.push(new window.AMap.Polyline({path,strokeColor:MODE_COLOR[leg.mode],strokeWeight:leg.mode==="metro"?6:5,showDir:true,isOutline:true,outlineColor:"white",borderWeight:2,zIndex:85}));}m.add(lines.current);if(lines.current.length)m.setFitView(lines.current,false,padding(),16);
   },[ready,plan,mobileOpen,pendingLocation]);
+  // The sheet changes height as the streamed route arrives. Refit only after resizing settles.
+  useEffect(()=>{
+    const m=map.current;
+    const panel=document.querySelector(".query-stack");
+    if(!ready||!m||!panel||(!home&&!pendingLocation))return;
+    let timer:ReturnType<typeof setTimeout>;
+    const observer=new ResizeObserver(()=>{
+      clearTimeout(timer);
+      timer=setTimeout(()=>{
+        if(!pin.current||map.current!==m)return;
+        const route=plan&&!pendingLocation?lines.current:[];
+        m.setFitView([pin.current,...route],true,padding(),pendingLocation?Math.max(m.getZoom(),15):route.length?16:15);
+      },110);
+    });
+    observer.observe(panel);
+    if(card.current)observer.observe(card.current);
+    if(container.current)observer.observe(container.current);
+    return ()=>{clearTimeout(timer);observer.disconnect();};
+  },[ready,home,plan,pendingLocation,mobileOpen,!!pickPosition]);
   function fit(){if(areas.current.length)map.current?.setFitView([...markers.current,...areas.current],false,padding(),14);else if(showAll)map.current?.setFitView(markers.current,false,padding(),14);else if(active)map.current?.setZoomAndCenter(13,active.entrance);}
-  return <section className="map-section" aria-label="深圳通勤范围地图"><div className="map-canvas" ref={container}/><div className="map-edge-fade" aria-hidden="true"/>{!ready&&!error&&<div className="map-loading"><LoaderCircle size={22} className="spin"/><span>正在加载地图</span></div>}{error&&<div className="map-loading map-failure"><MapPin size={26}/><strong>{error}</strong><p>仍可搜索地点并核验路线。</p><button onClick={()=>setRetry(n=>n+1)}>重新加载</button></div>}
-    <div className="map-tools"><button aria-label="放大地图" onClick={()=>map.current?.zoomIn()}><Plus size={20}/></button><button aria-label="缩小地图" onClick={()=>map.current?.zoomOut()}><Minus size={20}/></button><span/><button aria-label="回到工区" onClick={fit}><LocateFixed size={19}/></button></div>
-    {pendingPick&&pickPosition&&<div className="map-pick-confirm" style={{left:pickPosition.x,top:pickPosition.y-38}} role="region" aria-label="确认地图选点">
+  return <section className="map-section" aria-label="深圳通勤范围地图"><div className="map-canvas" ref={container}/><div className="map-edge-fade" aria-hidden="true"/>{jsKey!==undefined&&!ready&&!error&&<div className="map-loading"><LoaderCircle size={22} className="spin"/><span>正在加载地图</span></div>}{error&&<div className="map-loading map-failure"><InlineNotice onAction={()=>setRetry(n=>n+1)}>{error}</InlineNotice></div>}
+    {ready&&!pendingPick&&<div className="map-tools"><button aria-label="放大地图" onClick={()=>map.current?.zoomIn()}><Plus size={20}/></button><button aria-label="缩小地图" onClick={()=>map.current?.zoomOut()}><Minus size={20}/></button><span/><button aria-label="回到工区" onClick={fit}><LocateFixed size={19}/></button></div>}
+    {pendingPick&&<div ref={card} className={`map-pick-confirm ${!pickPosition?"is-docked":""}`} style={pickPosition?{left:"var(--pick-left)",top:"var(--pick-top)","--pick-x":pickPosition.x+"px","--pick-y":pickPosition.y-38+"px"} as React.CSSProperties:undefined} role="region" aria-label="确认地图选点">
       <div className="pick-confirm-heading">
         <MapPin size={18} aria-hidden="true"/>
         <div className="pick-confirm-title">

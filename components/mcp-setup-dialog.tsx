@@ -4,6 +4,8 @@ import {useEffect,useLayoutEffect,useRef,useState,type KeyboardEvent} from "reac
 import {Check,Copy,Plug,X} from "lucide-react";
 import {mcpClients} from "@/lib/mcp-clients";
 
+import InlineNotice from "./inline-notice";
+
 function CopyBlock({label,value}:{label:string;value:string}){
   const [status,setStatus]=useState<"idle"|"copied"|"error">("idle");
 
@@ -31,9 +33,8 @@ function CopyBlock({label,value}:{label:string;value:string}){
       </button>
     </div>
     <pre tabIndex={0} aria-label={label}><code>{value}</code></pre>
-    <p role="status" className={status==="error"?"mcp-copy-error":"sr-only"}>
-      {status==="error"?"复制失败，请选中内容手动复制。":status==="copied"?`已复制${label}`:""}
-    </p>
+    {status==="error"?<InlineNotice onAction={copy}>复制失败，也可以手动选择内容复制</InlineNotice>:
+      <span className="sr-only" role="status">{status==="copied"?`已复制${label}`:""}</span>}
   </div>;
 }
 
