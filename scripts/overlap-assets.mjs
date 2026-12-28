@@ -32,4 +32,7 @@ for (const [dir, pattern] of [
   }
 }
 for (const [from, to] of pending) copyFileSync(from, to, constants.COPYFILE_EXCL);
+for (const [from, to] of pending) {
+  assert(readFileSync(from).equals(readFileSync(to)), "Incomplete staged asset: " + to);
+}
 console.log("Added %d immutable assets across the two builds.", pending.length);
