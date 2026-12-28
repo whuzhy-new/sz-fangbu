@@ -1,6 +1,6 @@
 "use client";
 import {useId,useState,type ReactNode} from "react";
-import {ArrowRight,Check,ChevronDown,CircleHelp,ExternalLink,Info,LoaderCircle} from "lucide-react";
+import {ArrowRight,Check,ChevronDown,CircleHelp,Clock3,ExternalLink,Info,LoaderCircle} from "lucide-react";
 import {formatDuration,QUERY_STAGE_LABEL,roundDuration,type Plan,type QueryStage,type Verification} from "@/lib/commute";
 import ModeIcon from "./mode-icon";
 import AnimatedCollapse from "./animated-collapse";
@@ -10,13 +10,13 @@ import RouteReviewDialog from "./route-review-dialog";
 
 const date=(value:string)=>new Intl.DateTimeFormat("zh-CN",{month:"numeric",day:"numeric",timeZone:"Asia/Shanghai"}).format(new Date(value));
 
-function OverLimitPlans({defaultOpen,children}:{defaultOpen:boolean;children:ReactNode}) {
+function OverLimitPlans({summary,defaultOpen,children}:{summary?:ReactNode;defaultOpen:boolean;children:ReactNode}) {
   const [override,setOverride]=useState<boolean|null>(null);
   const open=override??defaultOpen;
   const id=useId();
   return <div>
-    <button type="button" className="over-limit-toggle" aria-expanded={open} aria-controls={id} onClick={()=>setOverride(!open)}>
-      未达标方案<ChevronDown size={16} className={open?"rotated":""} aria-hidden="true"/>
+    <button type="button" className={summary?"over-limit-toggle result-status":"over-limit-toggle"} aria-expanded={open} aria-controls={id} onClick={()=>setOverride(!open)}>
+      {summary??"未达标方案"}<ChevronDown size={16} className={open?"rotated":""} aria-hidden="true"/>
     </button>
     <AnimatedCollapse open={open} id={id}>
       <div className="route-list">{children}</div>
@@ -53,6 +53,9 @@ export default function RouteResults({result,plans,selectedPlan,loading,querySta
   const previous=retained&&result?.measuredAt?`上次核验 ${new Date(result.measuredAt).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`:"";
   const status=loading&&retained?"正在更新路线":best?(comparing?"已达标，继续比较分段方案":"通勤时间达标"):loading?`正在查询${QUERY_STAGE_LABEL[queryStage]}方案`:stopped?"核验已停止":warning||!plans.length?"暂未完成核验":!result?.complete?"暂未确认通勤时间":"已查方案超出时限";
   const overLimit=plans.filter(plan=>!plan.qualified);
+  const localSummary=!best&&result?.localSearch&&<p className="local-search-summary">本地已比较 {result.localSearch.total} 个组合{result.localSearch.bestDuration!==null&&<> · 估算最短 {formatDuration(result.localSearch.bestDuration)}</>}</p>;
+  const onlyOverLimit=!best&&overLimit.length>0&&result?.complete&&!loading&&!warning&&!stopped&&!retained;
+  const sharedTag=!loading&&result?.reused&&<span className="shared-result-tag" title={`${date(result.measuredAt)} 核验`}>云端结果</span>;
   const renderPlan=(plan:Plan)=>{
     const expandable=plan.mode==="metro";
     const selected=selectedPlan?.id===plan.id;
@@ -96,19 +99,26 @@ export default function RouteResults({result,plans,selectedPlan,loading,querySta
     </article>;
   };
   return <section className="results-section" aria-label="地点核验结果">
-    {(loading||(!retained&&plans.length>0)||(!warning&&!stopped))&&<div className={`result-status ${best&&!retained?"pass":""}`} role="status" aria-live="polite">
+    {!onlyOverLimit&&(loading||(!retained&&plans.length>0)||(!warning&&!stopped))&&<div className={`result-status ${best&&!retained?"pass":""}`} role="status" aria-live="polite">
       {best&&!retained?<Check size={21} aria-hidden="true"/>:loading?<LoaderCircle size={20} className="spin" aria-hidden="true"/>:<CircleHelp size={20} aria-hidden="true"/>}
       <h2 key={status} className="status-label">{status}</h2>
-      {!loading&&result?.reused&&<span className="shared-result-tag" title={`${date(result.measuredAt)} 核验`}>云端结果</span>}
+      {sharedTag}
       {loading&&<button className="text-button" onClick={onStop}>停止</button>}
     </div>}
     {stopped&&<InlineNotice tone="info" onAction={onRetry}>{retained?`已停止更新，${previous}`:"本次核验已停止"}</InlineNotice>}
-    {!best&&result?.localSearch&&<p className="local-search-summary">本地已比较 {result.localSearch.total} 个组合{result.localSearch.bestDuration!==null&&<> · 估算最短 {formatDuration(result.localSearch.bestDuration)}</>}</p>}
+    {!overLimit.length&&localSummary}
     {!!warning&&!loading&&!stopped&&<InlineNotice onAction={onRetry}>{warning}{previous&&<small>{previous} · 沿用原路线</small>}</InlineNotice>}
-    <div className="route-list">
+    {plans.length>0&&<div className={onlyOverLimit?undefined:"route-list"}>
       {plans.filter(plan=>plan.qualified).map(renderPlan)}
-      {overLimit.length>0&&<OverLimitPlans defaultOpen={!best}>{overLimit.map(renderPlan)}</OverLimitPlans>}
-    </div>
+      {overLimit.length>0&&<OverLimitPlans defaultOpen={!best&&!onlyOverLimit} summary={onlyOverLimit?<>
+        <Clock3 aria-hidden="true"/>
+        <span className="status-label" aria-live="polite">{status}</span>
+        {sharedTag}
+      </>:undefined}>
+        {overLimit.map(renderPlan)}
+        {localSummary}
+      </OverLimitPlans>}
+    </div>}
 
     <RouteReviewDialog plan={reviewPlan} onClose={()=>setReviewPlan(null)}/>
   </section>;
